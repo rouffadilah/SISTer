@@ -9,6 +9,21 @@ import { PasswordField, SubmitButton, TextField } from "@/components/auth/AuthFi
 import { MailIcon } from "@/components/auth/icons";
 import { createClient } from "@/lib/supabase/client";
 
+function getLoginMessage(code?: string) {
+  switch (code) {
+    case "email_not_confirmed":
+      return "Email belum diverifikasi. Periksa kotak masuk atau folder spam.";
+    case "user_banned":
+      return "Akun sedang dinonaktifkan. Hubungi administrator sekolah.";
+    case "over_request_rate_limit":
+      return "Terlalu banyak percobaan login. Tunggu beberapa menit sebelum mencoba lagi.";
+    case "invalid_credentials":
+      return "Email atau kata sandi salah. Periksa kembali lalu coba lagi.";
+    default:
+      return "Login belum berhasil. Periksa koneksi internet dan coba kembali.";
+  }
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
@@ -18,17 +33,26 @@ export default function LoginPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (loading) return;
     setError("");
     setLoading(true);
-    const supabase = createClient();
-    const { error: loginError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-    setLoading(false);
-    if (loginError) {
-      setError("Email atau kata sandi tidak sesuai, atau akun belum aktif.");
-      return;
+    try {
+      const supabase = createClient();
+      const { error: loginError } = await supabase.auth.signInWithPassword({
+        email: email.trim().toLowerCase(),
+        password,
+      });
+      if (loginError) {
+        setError(getLoginMessage(loginError.code));
+        return;
+      }
+      router.replace("/dashboard");
+      router.refresh();
+    } catch {
+      setError("Layanan login tidak dapat dihubungi. Periksa koneksi internet lalu coba kembali.");
+    } finally {
+      setLoading(false);
     }
-    router.replace("/dashboard");
-    router.refresh();
   }
 
   return (

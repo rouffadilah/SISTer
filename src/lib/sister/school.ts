@@ -49,16 +49,11 @@ export async function getHomeroomNames(supabase: Supabase, schoolId: string) {
   return new Map<string, string>(((data ?? []) as { membership_id: string; full_name: string }[]).map((r) => [r.membership_id, r.full_name]));
 }
 
-/** Pilihan wali kelas: anggota aktif yang berperan guru/staf. */
+/** Pilihan wali kelas melalui satu RPC, menggantikan rangkaian query keanggotaan/peran/profil. */
 export async function getTeacherOptions(supabase: Supabase, schoolId: string) {
-  const { data: memberships } = await supabase.from("school_memberships").select("id, user_id").eq("school_id", schoolId).eq("status", "active");
-  const ids = (memberships ?? []).map((m) => m.id);
-  if (!ids.length) return [];
-  const { data: links } = await supabase.from("membership_roles").select("membership_id, role_id").in("membership_id", ids);
-  const roleIds = [...new Set((links ?? []).map((l) => l.role_id))];
-  const { data: roles } = roleIds.length ? await supabase.from("roles").select("id, code").in("id", roleIds) : { data: [] };
-  const staffRoleIds = new Set((roles ?? []).filter((r) => STAFF_ROLE_CODES.includes(r.code)).map((r) => r.id));
-  const staffIds = [...new Set((links ?? []).filter((l) => staffRoleIds.has(l.role_id)).map((l) => l.membership_id))];
-  const names = await getMemberNames(supabase, staffIds);
-  return staffIds.map((id) => ({ id, name: names.get(id) ?? "Tanpa nama" })).sort((a, b) => a.name.localeCompare(b.name, "id"));
+  const { data, error } = await supabase.rpc("sister_teacher_options", { p_school_id: schoolId });
+  if (error) return [];
+  return ((data ?? []) as { membership_id: string; full_name: string }[])
+    .map((row) => ({ id: row.membership_id, name: row.full_name }))
+    .sort((a, b) => a.name.localeCompare(b.name, "id"));
 }

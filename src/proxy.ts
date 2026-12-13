@@ -24,7 +24,12 @@ export async function proxy(request: NextRequest) {
   });
 
   // Jangan menaruh kode lain di antara createServerClient dan baris ini.
+  const authStartedAt = performance.now();
   await supabase.auth.getClaims();
+  const authDuration = performance.now() - authStartedAt;
+
+  // Header diagnostik sementara untuk memisahkan waktu auth proxy dari SSR.
+  response.headers.set("Server-Timing", `sister-auth;dur=${authDuration.toFixed(1)}`);
 
   return response;
 }
