@@ -35,6 +35,8 @@ export type Viewer = {
 };
 
 type ViewerContext = {
+  user_id: string | null;
+  email: string | null;
   full_name: string | null;
   has_access: boolean;
   school_id: string | null;
@@ -43,40 +45,35 @@ type ViewerContext = {
 };
 
 /**
- * Satu RPC mengambil profil, keanggotaan aktif, sekolah, dan peran.
- * RLS tetap diterapkan karena RPC menggunakan SECURITY INVOKER.
+ * Satu RPC mengambil identitas JWT, profil, keanggotaan, sekolah, dan peran.
+ * RPC SECURITY INVOKER menjaga penerapan RLS; identitas tidak berasal dari input klien.
  */
 export async function getViewer(): Promise<Viewer> {
   const supabase = await createClient();
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) redirect("/");
-
   const { data, error } = await supabase.rpc("sister_viewer_context");
 
-  if (error || !data) {
-    // Gagal tertutup: jangan memberikan hak akses jika konteks dari database
-    // tidak dapat diverifikasi. Ini juga mencegah role lama/parsial digunakan.
+  if (error) {
+    // Jika tidak ada sesi, arahkan ke login. Error RPC lain tetap ditampilkan.
+    if (error.code === "PGRST301" || error.code === "42501") redirect("/");
     throw new Error("Gagal memuat konteks akun SISTer. Silakan muat ulang halaman.");
   }
 
+  if (!data) {
+    throw new Error("Konteks akun SISTer tidak tersedia. Silakan login kembali.");
+  }
+
   const context = data as unknown as ViewerContext;
+  if (!context.user_id) redirect("/");
+
   const roleCodes = [...new Set((context.roles ?? []).map((role) => role.code))];
   const roleNames = [...new Set((context.roles ?? []).map(
     (role) => roleLabels[role.code] ?? role.name ?? role.code
   ))];
 
-  const metaName = typeof user.user_metadata?.full_name === "string"
-    ? user.user_metadata.full_name
-    : "";
-
   return {
-    id: user.id,
-    email: user.email ?? "",
-    name: context.full_name || metaName || user.email || "Pengguna",
+    id: context.user_id,
+    email: context.email ?? "",
+    name: context.full_name || context.email || "Pengguna",
     roles: roleNames,
     roleCodes,
     isAdmin: roleCodes.includes("school_admin"),
