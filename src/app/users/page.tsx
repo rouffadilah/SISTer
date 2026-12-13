@@ -4,7 +4,6 @@ import AppShell from "@/components/sister/AppShell";
 import { Badge, Card, EmptyState, PageHeader, StatCard, membershipStatus } from "@/components/sister/ui";
 import { ClockIcon, ShieldCheckIcon, UsersIcon } from "@/components/auth/icons";
 import ApproveMembershipButton from "@/app/users/ApproveMembershipButton";
-import { createClient } from "@/lib/supabase/server";
 import { getViewer, roleLabels } from "@/lib/sister/viewer";
 
 const PAGE_SIZE = 50;
@@ -17,8 +16,6 @@ type MembershipRow = {
   created_at: string;
 };
 type ProfileRow = { id: string; full_name: string | null; email: string | null };
-type AssignmentRow = { membership_id: string; role_id: string };
-type RoleRow = { id: string; code: string; name: string };
 
 type UsersPageProps = {
   searchParams: Promise<{ page?: string }>;
@@ -36,62 +33,35 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
 
   const supabase = await createClient();
 
-  // Batasi data tabel ke 50 baris. Hitung total dan antrean pending di database,
-  // bukan dengan mengunduh seluruh keanggotaan ke server Next.js.
-  const [membershipResult, pendingResult] = await Promise.all([
-    supabase
-      .from("school_memberships")
-      .select("id, user_id, status, requested_role, created_at", { count: "exact" })
-      .eq("school_id", viewer.schoolId)
-      .order("created_at", { ascending: false })
-      .range(from, to),
-    supabase
-      .from("school_memberships")
-      .select("id", { count: "exact", head: true })
-      .eq("school_id", viewer.schoolId)
-      .eq("status", "pending"),
-  ]);
+  // Satu round-trip mengambil keanggotaan, profil, role, dan total statistik.
+  const { data: pageData, error: pageError } = await supabase.rpc("sister_users_page", {
+    p_school_id: viewer.schoolId,
+    p_limit: PAGE_SIZE,
+    p_offset: from,
+  });
 
-  const rows: MembershipRow[] = membershipResult.data ?? [];
-  const totalCount = membershipResult.count ?? 0;
-  const pendingCount = pendingResult.count ?? 0;
+  type UserPageRow = {
+    id: string; user_id: string; status: string; requested_role: string | null;
+    created_at: string; full_name: string | null; email: string | null;
+    assigned_roles: { code: string; name: string | null }[];
+    total_count: number; pending_count: number;
+  };
+  const pageRows = (pageData ?? []) as UserPageRow[];
+  const rows: MembershipRow[] = pageRows.map((row) => ({
+    id: row.id, user_id: row.user_id, status: row.status,
+    requested_role: row.requested_role, created_at: row.created_at,
+  }));
+  const profileById = new Map(pageRows.map((row) => [row.user_id, {
+    id: row.user_id, full_name: row.full_name, email: row.email,
+  }]));
+  const roleByMembership = new Map(pageRows.map((row) => [
+    row.id,
+    (row.assigned_roles ?? []).map((role) => roleLabels[role.code] ?? role.name ?? role.code),
+  ]));
+  const totalCount = pageRows[0]?.total_count ?? 0;
+  const pendingCount = pageRows[0]?.pending_count ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
   const activeCount = Math.max(0, totalCount - pendingCount);
-
-  const membershipIds = rows.map((row) => row.id);
-  const userIds = [...new Set(rows.map((row) => row.user_id))];
-
-  // Ambil relasi hanya untuk baris pada halaman aktif.
-  const [profileResult, assignmentResult] = membershipIds.length
-    ? await Promise.all([
-        userIds.length
-          ? supabase.from("profiles").select("id, full_name, email").in("id", userIds)
-          : Promise.resolve({ data: [] as ProfileRow[] }),
-        supabase.from("membership_roles")
-          .select("membership_id, role_id")
-          .eq("school_id", viewer.schoolId)
-          .in("membership_id", membershipIds),
-      ])
-    : [{ data: [] as ProfileRow[] }, { data: [] as AssignmentRow[] }];
-
-  const profiles = (profileResult.data ?? []) as ProfileRow[];
-  const assignments = (assignmentResult.data ?? []) as AssignmentRow[];
-  const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
-
-  const roleIds = [...new Set(assignments.map((assignment) => assignment.role_id))];
-  const { data: roleData } = roleIds.length
-    ? await supabase.from("roles").select("id, code, name").in("id", roleIds)
-    : { data: [] as RoleRow[] };
-  const roleById = new Map(((roleData ?? []) as RoleRow[]).map((role) => [role.id, role]));
-  const roleByMembership = new Map<string, string[]>();
-
-  for (const assignment of assignments) {
-    const role = roleById.get(assignment.role_id);
-    if (!role) continue;
-    const labels = roleByMembership.get(assignment.membership_id) ?? [];
-    labels.push(roleLabels[role.code] ?? role.name ?? role.code);
-    roleByMembership.set(assignment.membership_id, labels);
-  }
 
   const pageHref = (target: number) => target === 1 ? "/users" : `/users?page=${target}`;
 
@@ -115,7 +85,7 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
         className="mt-6"
         flush
       >
-        {membershipResult.error || pendingResult.error ? (
+        {pageError ? (
           <p className="p-6 text-sm text-red-700">
             Data belum dapat dimuat. Periksa GRANT dan kebijakan RLS pada tabel keanggotaan, profil, dan peran.
           </p>
@@ -154,7 +124,7 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
       </Card>
 
       <Card title="Seluruh keanggotaan" description={`Menampilkan ${rows.length} dari ${totalCount} keanggotaan.`} className="mt-6" flush>
-        {membershipResult.error ? (
+        {pageError ? (
           <p className="p-6 text-sm text-red-700">Daftar keanggotaan gagal dimuat.</p>
         ) : rows.length === 0 ? (
           <div className="p-6"><EmptyState title="Belum ada data keanggotaan" /></div>
