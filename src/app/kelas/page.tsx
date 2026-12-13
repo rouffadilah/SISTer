@@ -62,8 +62,6 @@ export default async function KelasPage({ searchParams }: { searchParams: Promis
   const withoutHomeroom = classes.filter((c) => !c.homeroom_membership_id).length;
   const setupNeeded = isMissingTable(yearResult.error);
   const totalStudents = classes.reduce((sum, c) => sum + (countByClass.get(c.id) ?? 0), 0);
-  const withoutHomeroom = classes.filter((c) => !c.homeroom_membership_id).length;
-  const setupNeeded = isMissingTable(yearResult.error);
 
   return (
     <AppShell viewer={viewer} active="kelas">
