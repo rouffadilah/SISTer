@@ -19,28 +19,48 @@ export default async function KelasPage({ searchParams }: { searchParams: Promis
   const supabase = await createClient();
 
   const thisYear = currentAcademicYear();
-  const [yearResult, classResult] = await Promise.all([
+  const [yearResult, overviewResult] = await Promise.all([
     supabase.from("classes").select("academic_year").eq("school_id", viewer.schoolId),
-    supabase
-      .from("classes")
-      .select("id, name, grade, program, academic_year, homeroom_membership_id")
-      .eq("school_id", viewer.schoolId)
-      .eq("academic_year", requestedYear ?? thisYear)
-      .order("grade")
-      .order("name"),
+    supabase.rpc("sister_classes_overview", {
+      p_school_id: viewer.schoolId,
+      p_academic_year: requestedYear ?? thisYear,
+    }),
   ]);
   const years = [...new Set([thisYear, ...(yearResult.data ?? []).map((r) => r.academic_year as string)])].sort().reverse();
   const year = requestedYear ?? thisYear;
-  const classes: ClassRow[] = (classResult.data ?? []).sort((a: ClassRow, b: ClassRow) => a.grade - b.grade || a.name.localeCompare(b.name, "id", { numeric: true }));
 
-  const [countResult, homeroomNames, teachers] = classes.length
-    ? await Promise.all([
-        supabase.rpc("sister_class_counts", { p_school_id: viewer.schoolId }),
-        getHomeroomNames(supabase, viewer.schoolId),
-        viewer.isAdmin ? getTeacherOptions(supabase, viewer.schoolId) : Promise.resolve([]),
-      ])
-    : [{ data: [] }, new Map<string, string>(), []];
-  const countByClass = new Map<string, number>(((countResult.data ?? []) as { class_id: string; total: number }[]).map((c) => [c.class_id, Number(c.total)]));
+  type OverviewRow = ClassRow & { homeroom_name: string | null; student_count: number };
+  let classes: ClassRow[] = [];
+  let countByClass = new Map<string, number>();
+  let homeroomNames = new Map<string, string>();
+  if (!overviewResult.error) {
+    const overview = (overviewResult.data ?? []) as OverviewRow[];
+    classes = overview.map(({ homeroom_name, student_count, ...row }) => row);
+    countByClass = new Map(overview.map((row) => [row.id, Number(row.student_count)]));
+    homeroomNames = new Map(overview.filter((row) => row.homeroom_membership_id && row.homeroom_name)
+      .map((row) => [row.homeroom_membership_id as string, row.homeroom_name as string]));
+  } else {
+    // Kompatibilitas selama RPC belum dipasang atau skema belum diperbarui.
+    const { data: classData } = await supabase.from("classes")
+      .select("id, name, grade, program, academic_year, homeroom_membership_id")
+      .eq("school_id", viewer.schoolId)
+      .eq("academic_year", year)
+      .order("grade").order("name");
+    classes = (classData ?? []) as ClassRow[];
+    const [countResult, names] = classes.length
+      ? await Promise.all([
+          supabase.rpc("sister_class_counts", { p_school_id: viewer.schoolId }),
+          getHomeroomNames(supabase, viewer.schoolId),
+        ])
+      : [{ data: [] }, new Map<string, string>()];
+    countByClass = new Map(((countResult.data ?? []) as { class_id: string; total: number }[])
+      .map((row) => [row.class_id, Number(row.total)]));
+    homeroomNames = names;
+  }
+  const teachers = viewer.isAdmin ? await getTeacherOptions(supabase, viewer.schoolId) : [];
+
+  const withoutHomeroom = classes.filter((c) => !c.homeroom_membership_id).length;
+  const setupNeeded = isMissingTable(yearResult.error);
   const totalStudents = classes.reduce((sum, c) => sum + (countByClass.get(c.id) ?? 0), 0);
   const withoutHomeroom = classes.filter((c) => !c.homeroom_membership_id).length;
   const setupNeeded = isMissingTable(yearResult.error);
