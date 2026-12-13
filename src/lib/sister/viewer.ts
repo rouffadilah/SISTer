@@ -67,32 +67,19 @@ export async function getViewer(): Promise<Viewer> {
 
   const roleIds = [...new Set((assignments ?? []).map((assignment) => assignment.role_id))];
   const { data: roles } = roleIds.length
-    ? await supabase.from("roles").select("code, name").in("id", roleIds)
+    ? await supabase.from("roles").select("id, code, name").in("id", roleIds)
     : { data: [] };
 
-  const roleById = new Map((roles ?? []).map((role) => [role.code, role.name]));
+  const roleById = new Map((roles ?? []).map((role) => [role.id, role]));
   const roleCodes = new Set<string>();
   const roleNames = new Set<string>();
   const schoolById = new Map((schools ?? []).map((school) => [school.id, school.name]));
-  for (const assignment of assignments ?? []) {
-    const role = (roles ?? []).find((item) => item.code && item.code === assignment.role_id);
-    void role;
-  }
 
-  const roleIdToRole = new Map<string, { code: string; name: string }>();
-  for (const role of roles ?? []) {
-    // role IDs are fetched in the same query as their codes below when available.
-    roleById.set(role.code, role.name ?? role.code);
-  }
-  const { data: roleRows } = roleIds.length
-    ? await supabase.from("roles").select("id, code, name").in("id", roleIds)
-    : { data: [] };
-  for (const role of roleRows ?? []) roleIdToRole.set(role.id, { code: role.code, name: role.name ?? role.code });
   for (const assignment of assignments ?? []) {
-    const role = roleIdToRole.get(assignment.role_id);
+    const role = roleById.get(assignment.role_id);
     if (!role) continue;
     roleCodes.add(role.code);
-    roleNames.add(roleLabels[role.code] ?? role.name);
+    roleNames.add(roleLabels[role.code] ?? role.name ?? role.code);
   }
 
   const lastMembership = activeMemberships.at(-1);
