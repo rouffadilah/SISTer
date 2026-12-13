@@ -1,6 +1,6 @@
 -- SISTer: satukan pembacaan konteks pengguna menjadi satu RPC.
--- Aman dijalankan ulang. SECURITY INVOKER menjaga seluruh pembatas RLS yang ada.
--- Fungsi hanya membaca data milik pengguna yang sedang login.
+-- SECURITY INVOKER mempertahankan kebijakan RLS yang berlaku.
+-- Identitas diambil dari JWT sesi Supabase, bukan dari input browser.
 
 create or replace function public.sister_viewer_context()
 returns jsonb
@@ -30,6 +30,8 @@ as $$
     join public.roles r on r.id = mr.role_id
   )
   select jsonb_build_object(
+    'user_id', (select auth.uid()),
+    'email', (select auth.jwt() ->> 'email'),
     'full_name', (
       select p.full_name
       from public.profiles p
