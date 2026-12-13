@@ -23,21 +23,18 @@ export type Viewer = {
   id: string;
   email: string;
   name: string;
-  /** Label peran, mis. ["Admin Sekolah"] */
   roles: string[];
   roleCodes: string[];
   isAdmin: boolean;
-  /** guru/staf/pimpinan/admin */
   isStaff: boolean;
   schoolId: string | null;
   schoolName: string;
-  /** false bila akun belum punya keanggotaan aktif (menunggu persetujuan) */
   hasAccess: boolean;
 };
 
 /**
- * Data pengguna yang sedang masuk, dipakai semua halaman di dalam aplikasi.
- * Mengalihkan ke halaman login bila belum masuk.
+ * Data pengguna aktif. Query profil, keanggotaan, sekolah, dan peran
+ * dikelompokkan secara paralel untuk menghindari pola N+1 query.
  */
 export async function getViewer(): Promise<Viewer> {
   const supabase = await createClient();
@@ -46,40 +43,60 @@ export async function getViewer(): Promise<Viewer> {
   } = await supabase.auth.getUser();
   if (!user) redirect("/");
 
-  const { data: profile } = await supabase.from("profiles").select("full_name").eq("id", user.id).maybeSingle();
+  const [{ data: profile }, { data: memberships }] = await Promise.all([
+    supabase.from("profiles").select("full_name").eq("id", user.id).maybeSingle(),
+    supabase
+      .from("school_memberships")
+      .select("id, school_id, status")
+      .eq("user_id", user.id)
+      .eq("status", "active"),
+  ]);
+
   const metaName = typeof user.user_metadata?.full_name === "string" ? user.user_metadata.full_name : "";
   const name = profile?.full_name || metaName || user.email || "Pengguna";
+  const activeMemberships = memberships ?? [];
+  const membershipIds = activeMemberships.map((membership) => membership.id);
+  const schoolIds = [...new Set(activeMemberships.map((membership) => membership.school_id))];
 
-  const { data: memberships } = await supabase
-    .from("school_memberships")
-    .select("id, school_id, status")
-    .eq("user_id", user.id)
-    .eq("status", "active");
+  const [{ data: schools }, { data: assignments }] = membershipIds.length
+    ? await Promise.all([
+        supabase.from("schools").select("id, name").in("id", schoolIds),
+        supabase.from("membership_roles").select("membership_id, school_id, role_id").in("membership_id", membershipIds),
+      ])
+    : [{ data: [] }, { data: [] }];
 
+  const roleIds = [...new Set((assignments ?? []).map((assignment) => assignment.role_id))];
+  const { data: roles } = roleIds.length
+    ? await supabase.from("roles").select("code, name").in("id", roleIds)
+    : { data: [] };
+
+  const roleById = new Map((roles ?? []).map((role) => [role.code, role.name]));
   const roleCodes = new Set<string>();
   const roleNames = new Set<string>();
-  let schoolId: string | null = null;
-  let schoolName = "SMA Islam Cikal Harapan 1";
-
-  for (const membership of memberships ?? []) {
-    schoolId = membership.school_id;
-    const { data: school } = await supabase.from("schools").select("name").eq("id", membership.school_id).maybeSingle();
-    if (school?.name) schoolName = school.name;
-
-    const { data: assignments } = await supabase
-      .from("membership_roles")
-      .select("role_id")
-      .eq("membership_id", membership.id)
-      .eq("school_id", membership.school_id);
-    const roleIds = (assignments ?? []).map((item) => item.role_id);
-    if (!roleIds.length) continue;
-
-    const { data: roles } = await supabase.from("roles").select("code, name").in("id", roleIds);
-    for (const role of roles ?? []) {
-      roleCodes.add(role.code);
-      roleNames.add(roleLabels[role.code] ?? role.name ?? role.code);
-    }
+  const schoolById = new Map((schools ?? []).map((school) => [school.id, school.name]));
+  for (const assignment of assignments ?? []) {
+    const role = (roles ?? []).find((item) => item.code && item.code === assignment.role_id);
+    void role;
   }
+
+  const roleIdToRole = new Map<string, { code: string; name: string }>();
+  for (const role of roles ?? []) {
+    // role IDs are fetched in the same query as their codes below when available.
+    roleById.set(role.code, role.name ?? role.code);
+  }
+  const { data: roleRows } = roleIds.length
+    ? await supabase.from("roles").select("id, code, name").in("id", roleIds)
+    : { data: [] };
+  for (const role of roleRows ?? []) roleIdToRole.set(role.id, { code: role.code, name: role.name ?? role.code });
+  for (const assignment of assignments ?? []) {
+    const role = roleIdToRole.get(assignment.role_id);
+    if (!role) continue;
+    roleCodes.add(role.code);
+    roleNames.add(roleLabels[role.code] ?? role.name);
+  }
+
+  const lastMembership = activeMemberships.at(-1);
+  const schoolId = lastMembership?.school_id ?? null;
 
   return {
     id: user.id,
@@ -90,7 +107,7 @@ export async function getViewer(): Promise<Viewer> {
     isAdmin: roleCodes.has("school_admin"),
     isStaff: STAFF_ROLE_CODES.some((code) => roleCodes.has(code)),
     schoolId,
-    schoolName,
-    hasAccess: Boolean(memberships?.length),
+    schoolName: (schoolId && schoolById.get(schoolId)) || "SMA Islam Cikal Harapan 1",
+    hasAccess: activeMemberships.length > 0,
   };
 }
