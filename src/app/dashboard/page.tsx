@@ -17,7 +17,9 @@ function formatCount(value: number | null | undefined) {
 }
 
 export default async function DashboardPage() {
+  const viewerStartedAt = performance.now();
   const viewer = await getViewer();
+  console.info(`[SISTer perf] dashboard.getViewer ${(performance.now() - viewerStartedAt).toFixed(1)}ms`);
 
   if (!viewer.hasAccess) {
     return (
@@ -43,6 +45,7 @@ export default async function DashboardPage() {
 
   // Satu round-trip database untuk seluruh statistik dashboard.
   // Jika RPC belum dipasang, gunakan fallback query paralel agar halaman tetap kompatibel.
+  const statsStartedAt = performance.now();
   const { data: dashboardStats, error: statsRpcError } = viewer.schoolId
     ? await supabase.rpc("sister_dashboard_stats", {
         p_school_id: viewer.schoolId,
@@ -51,6 +54,7 @@ export default async function DashboardPage() {
         p_include_staff: viewer.isStaff,
       })
     : { data: null, error: null };
+  console.info(`[SISTer perf] dashboard.statsRpc ${(performance.now() - statsStartedAt).toFixed(1)}ms`);
 
   let stats: {
     membership_count: number | null;
