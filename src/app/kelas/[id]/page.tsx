@@ -26,16 +26,22 @@ export default async function KelasDetailPage({ params }: { params: Promise<{ id
     .maybeSingle();
   if (!kelas) notFound();
 
-  const { data: studentData } = await supabase
-    .from("students")
-    .select("id, full_name, nis, nisn, gender, membership_id")
-    .eq("class_id", id)
-    .eq("status", "active")
-    .order("full_name");
-  const students: StudentRow[] = studentData ?? [];
-
-  const homeroomName = kelas.homeroom_membership_id ? (await getHomeroomNames(supabase, viewer.schoolId)).get(kelas.homeroom_membership_id) : null;
-  const teachers = viewer.isAdmin ? await getTeacherOptions(supabase, viewer.schoolId) : [];
+  const [studentResult, homeroomNames, teachers] = await Promise.all([
+    supabase
+      .from("students")
+      .select("id, full_name, nis, nisn, gender, membership_id")
+      .eq("class_id", id)
+      .eq("status", "active")
+      .order("full_name"),
+    kelas.homeroom_membership_id
+      ? getHomeroomNames(supabase, viewer.schoolId)
+      : Promise.resolve(new Map<string, string>()),
+    viewer.isAdmin ? getTeacherOptions(supabase, viewer.schoolId) : Promise.resolve([]),
+  ]);
+  const students: StudentRow[] = studentResult.data ?? [];
+  const homeroomName = kelas.homeroom_membership_id
+    ? homeroomNames.get(kelas.homeroom_membership_id)
+    : null;
   const male = students.filter((s) => s.gender === "L").length;
   const female = students.filter((s) => s.gender === "P").length;
 
