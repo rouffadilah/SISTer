@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import AppShell from "@/components/sister/AppShell";
 import { Badge, Card, EmptyState, PageHeader, StatCard, membershipStatus } from "@/components/sister/ui";
@@ -5,6 +6,8 @@ import { ClockIcon, ShieldCheckIcon, UsersIcon } from "@/components/auth/icons";
 import ApproveMembershipButton from "@/app/users/ApproveMembershipButton";
 import { createClient } from "@/lib/supabase/server";
 import { getViewer, roleLabels } from "@/lib/sister/viewer";
+
+const PAGE_SIZE = 50;
 
 type MembershipRow = {
   id: string;
@@ -17,28 +20,57 @@ type ProfileRow = { id: string; full_name: string | null; email: string | null }
 type AssignmentRow = { membership_id: string; role_id: string };
 type RoleRow = { id: string; code: string; name: string };
 
-export default async function UsersPage() {
+type UsersPageProps = {
+  searchParams: Promise<{ page?: string }>;
+};
+
+export default async function UsersPage({ searchParams }: UsersPageProps) {
   const viewer = await getViewer();
   if (!viewer.isAdmin || !viewer.schoolId) redirect("/dashboard");
 
-  const supabase = await createClient();
-  const { data: allMemberships, error } = await supabase
-    .from("school_memberships")
-    .select("id, user_id, status, requested_role, created_at")
-    .eq("school_id", viewer.schoolId)
-    .order("created_at", { ascending: false });
+  const params = await searchParams;
+  const requestedPage = Number(params.page ?? "1");
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const from = (page - 1) * PAGE_SIZE;
+  const to = from + PAGE_SIZE - 1;
 
-  const rows: MembershipRow[] = allMemberships ?? [];
+  const supabase = await createClient();
+
+  // Batasi data tabel ke 50 baris. Hitung total dan antrean pending di database,
+  // bukan dengan mengunduh seluruh keanggotaan ke server Next.js.
+  const [membershipResult, pendingResult] = await Promise.all([
+    supabase
+      .from("school_memberships")
+      .select("id, user_id, status, requested_role, created_at", { count: "exact" })
+      .eq("school_id", viewer.schoolId)
+      .order("created_at", { ascending: false })
+      .range(from, to),
+    supabase
+      .from("school_memberships")
+      .select("id", { count: "exact", head: true })
+      .eq("school_id", viewer.schoolId)
+      .eq("status", "pending"),
+  ]);
+
+  const rows: MembershipRow[] = membershipResult.data ?? [];
+  const totalCount = membershipResult.count ?? 0;
+  const pendingCount = pendingResult.count ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+  const activeCount = Math.max(0, totalCount - pendingCount);
+
   const membershipIds = rows.map((row) => row.id);
   const userIds = [...new Set(rows.map((row) => row.user_id))];
 
-  // Ambil profil dan seluruh relasi peran dalam dua query paralel, bukan query berulang per anggota.
+  // Ambil relasi hanya untuk baris pada halaman aktif.
   const [profileResult, assignmentResult] = membershipIds.length
     ? await Promise.all([
         userIds.length
           ? supabase.from("profiles").select("id, full_name, email").in("id", userIds)
           : Promise.resolve({ data: [] as ProfileRow[] }),
-        supabase.from("membership_roles").select("membership_id, role_id").eq("school_id", viewer.schoolId).in("membership_id", membershipIds),
+        supabase.from("membership_roles")
+          .select("membership_id, role_id")
+          .eq("school_id", viewer.schoolId)
+          .in("membership_id", membershipIds),
       ])
     : [{ data: [] as ProfileRow[] }, { data: [] as AssignmentRow[] }];
 
@@ -61,8 +93,7 @@ export default async function UsersPage() {
     roleByMembership.set(assignment.membership_id, labels);
   }
 
-  const activeCount = rows.filter((row) => row.status === "active").length;
-  const pendingCount = rows.filter((row) => row.status === "pending").length;
+  const pageHref = (target: number) => target === 1 ? "/users" : `/users?page=${target}`;
 
   return (
     <AppShell viewer={viewer} active="users">
@@ -73,18 +104,18 @@ export default async function UsersPage() {
       />
 
       <div className="mt-6 grid grid-cols-3 gap-2 sm:gap-4">
-        <StatCard label="Total keanggotaan" value={rows.length} icon={<UsersIcon className="h-5 w-5" />} />
+        <StatCard label="Total keanggotaan" value={totalCount} icon={<UsersIcon className="h-5 w-5" />} />
         <StatCard label="Aktif" value={activeCount} tone="green" icon={<ShieldCheckIcon className="h-5 w-5" />} />
         <StatCard label="Menunggu persetujuan" value={pendingCount} tone="gold" icon={<ClockIcon className="h-5 w-5" />} />
       </div>
 
       <Card
         title="Permintaan pendaftaran"
-        description="Setujui atau tolak akun setelah memeriksa nama, email, dan jenis pengguna yang diminta."
+        description="Permintaan terbaru ditampilkan pada halaman aktif. Gunakan navigasi halaman untuk melihat data lainnya."
         className="mt-6"
         flush
       >
-        {error ? (
+        {membershipResult.error || pendingResult.error ? (
           <p className="p-6 text-sm text-red-700">
             Data belum dapat dimuat. Periksa GRANT dan kebijakan RLS pada tabel keanggotaan, profil, dan peran.
           </p>
@@ -122,8 +153,8 @@ export default async function UsersPage() {
         )}
       </Card>
 
-      <Card title="Seluruh keanggotaan" description="Status dan peran anggota sekolah." className="mt-6" flush>
-        {error ? (
+      <Card title="Seluruh keanggotaan" description={`Menampilkan ${rows.length} dari ${totalCount} keanggotaan.`} className="mt-6" flush>
+        {membershipResult.error ? (
           <p className="p-6 text-sm text-red-700">Daftar keanggotaan gagal dimuat.</p>
         ) : rows.length === 0 ? (
           <div className="p-6"><EmptyState title="Belum ada data keanggotaan" /></div>
@@ -150,7 +181,7 @@ export default async function UsersPage() {
                   const status = membershipStatus(row.status);
                   return (
                     <tr key={row.id} className="transition hover:bg-[#fafcf4]">
-                      <td className="px-5 py-4 text-slate-500">{index + 1}</td>
+                      <td className="px-5 py-4 text-slate-500">{from + index + 1}</td>
                       <td className="whitespace-nowrap px-5 py-4 font-bold text-[#123a25]">
                         {profile?.full_name ?? "Nama belum diisi"}
                       </td>
@@ -179,6 +210,19 @@ export default async function UsersPage() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between border-t border-[#0b4a28]/[0.08] px-5 py-4 text-sm">
+            <span className="text-slate-600">Halaman {page} dari {totalPages}</span>
+            <div className="flex gap-2">
+              {page > 1 && (
+                <Link href={pageHref(page - 1)} className="rounded-lg border px-3 py-2 font-semibold text-[#0b4a28] hover:bg-[#f4f8ec]">Sebelumnya</Link>
+              )}
+              {page < totalPages && (
+                <Link href={pageHref(page + 1)} className="rounded-lg bg-[#0b4a28] px-3 py-2 font-semibold text-white hover:bg-[#0e5a31]">Berikutnya</Link>
+              )}
+            </div>
           </div>
         )}
       </Card>
