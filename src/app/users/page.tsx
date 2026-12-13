@@ -14,6 +14,8 @@ type MembershipRow = {
   created_at: string;
 };
 type ProfileRow = { id: string; full_name: string | null; email: string | null };
+type AssignmentRow = { membership_id: string; role_id: string };
+type RoleRow = { id: string; code: string; name: string };
 
 export default async function UsersPage() {
   const viewer = await getViewer();
@@ -27,27 +29,36 @@ export default async function UsersPage() {
     .order("created_at", { ascending: false });
 
   const rows: MembershipRow[] = allMemberships ?? [];
+  const membershipIds = rows.map((row) => row.id);
   const userIds = [...new Set(rows.map((row) => row.user_id))];
-  const { data: profiles } = userIds.length
-    ? await supabase.from("profiles").select("id, full_name, email").in("id", userIds)
-    : { data: [] as ProfileRow[] };
-  const profileById = new Map((profiles ?? []).map((profile: ProfileRow) => [profile.id, profile]));
 
+  // Ambil profil dan seluruh relasi peran dalam dua query paralel, bukan query berulang per anggota.
+  const [profileResult, assignmentResult] = membershipIds.length
+    ? await Promise.all([
+        userIds.length
+          ? supabase.from("profiles").select("id, full_name, email").in("id", userIds)
+          : Promise.resolve({ data: [] as ProfileRow[] }),
+        supabase.from("membership_roles").select("membership_id, role_id").eq("school_id", viewer.schoolId).in("membership_id", membershipIds),
+      ])
+    : [{ data: [] as ProfileRow[] }, { data: [] as AssignmentRow[] }];
+
+  const profiles = (profileResult.data ?? []) as ProfileRow[];
+  const assignments = (assignmentResult.data ?? []) as AssignmentRow[];
+  const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
+
+  const roleIds = [...new Set(assignments.map((assignment) => assignment.role_id))];
+  const { data: roleData } = roleIds.length
+    ? await supabase.from("roles").select("id, code, name").in("id", roleIds)
+    : { data: [] as RoleRow[] };
+  const roleById = new Map(((roleData ?? []) as RoleRow[]).map((role) => [role.id, role]));
   const roleByMembership = new Map<string, string[]>();
-  for (const row of rows) {
-    const { data: assignments } = await supabase
-      .from("membership_roles")
-      .select("role_id")
-      .eq("membership_id", row.id)
-      .eq("school_id", viewer.schoolId);
-    const roleIds = (assignments ?? []).map((assignment) => assignment.role_id);
-    if (roleIds.length) {
-      const { data: roles } = await supabase.from("roles").select("code, name").in("id", roleIds);
-      roleByMembership.set(
-        row.id,
-        (roles ?? []).map((role) => roleLabels[role.code] ?? role.name ?? role.code),
-      );
-    }
+
+  for (const assignment of assignments) {
+    const role = roleById.get(assignment.role_id);
+    if (!role) continue;
+    const labels = roleByMembership.get(assignment.membership_id) ?? [];
+    labels.push(roleLabels[role.code] ?? role.name ?? role.code);
+    roleByMembership.set(assignment.membership_id, labels);
   }
 
   const activeCount = rows.filter((row) => row.status === "active").length;
