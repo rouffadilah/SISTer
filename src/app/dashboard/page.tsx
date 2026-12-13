@@ -1,6 +1,6 @@
 import Link from "next/link";
 import AppShell from "@/components/sister/AppShell";
-import { Badge, ButtonLink, Card, EmptyState, HeroBanner, IconTile, StatCard } from "@/components/sister/ui";
+import { Badge, ButtonLink, Card, HeroBanner, IconTile, StatCard } from "@/components/sister/ui";
 import { BookOpenIcon, ClockIcon, GraduationCapIcon, MegaphoneIcon, ShieldCheckIcon, UsersIcon } from "@/components/auth/icons";
 import { createClient } from "@/lib/supabase/server";
 import { currentAcademicYear, isMissingTable } from "@/lib/sister/school";
