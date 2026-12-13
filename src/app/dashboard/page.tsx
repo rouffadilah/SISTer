@@ -1,21 +1,20 @@
-import Image from "next/image";
 import Link from "next/link";
 import AppShell from "@/components/sister/AppShell";
-import { Badge, ButtonLink, Card, HeroBanner, IconTile } from "@/components/sister/ui";
+import { Badge, ButtonLink, Card, EmptyState, HeroBanner, IconTile, StatCard } from "@/components/sister/ui";
 import { BookOpenIcon, ClockIcon, GraduationCapIcon, MegaphoneIcon, ShieldCheckIcon, UsersIcon } from "@/components/auth/icons";
+import { createClient } from "@/lib/supabase/server";
+import { currentAcademicYear, isMissingTable } from "@/lib/sister/school";
 import { getViewer } from "@/lib/sister/viewer";
-
-const schoolValues = [
-  { label: "Berkarakter", icon: "/images/nilai/berkarakter.png", width: 212, height: 136 },
-  { label: "Mandiri", icon: "/images/nilai/mandiri.png", width: 189, height: 163 },
-  { label: "Peduli Sesama", icon: "/images/nilai/peduli-sesama.png", width: 194, height: 186 },
-];
 
 const upcomingModules = [
   { title: "Presensi", text: "Kehadiran harian siswa per kelas.", icon: <ClockIcon className="h-6 w-6" /> },
-  { title: "Akademik & nilai", text: "Mapel, jadwal, dan nilai siswa.", icon: <GraduationCapIcon className="h-6 w-6" /> },
+  { title: "Akademik & nilai", text: "Mata pelajaran, jadwal, dan hasil belajar siswa.", icon: <GraduationCapIcon className="h-6 w-6" /> },
   { title: "Komunikasi sekolah", text: "Pengumuman dan informasi untuk orang tua/wali.", icon: <MegaphoneIcon className="h-6 w-6" /> },
 ];
+
+function formatCount(value: number | null | undefined) {
+  return value == null ? "—" : value.toLocaleString("id-ID");
+}
 
 export default async function DashboardPage() {
   const viewer = await getViewer();
@@ -39,25 +38,71 @@ export default async function DashboardPage() {
     );
   }
 
+  const supabase = await createClient();
+  const academicYear = currentAcademicYear();
+  const studentCountQuery = viewer.isStaff && viewer.schoolId
+    ? supabase.from("students").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "active")
+    : Promise.resolve(null);
+  const pendingCountQuery = viewer.isAdmin && viewer.schoolId
+    ? supabase.from("school_memberships").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "pending")
+    : Promise.resolve(null);
+
+  // Jalankan agregasi secara paralel; hanya metadata count yang diambil, bukan seluruh baris.
+  const [membershipResult, classResult, studentResult, pendingResult] = viewer.schoolId
+    ? await Promise.all([
+        supabase.from("school_memberships").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "active"),
+        supabase.from("classes").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("academic_year", academicYear),
+        studentCountQuery,
+        pendingCountQuery,
+      ])
+    : [null, null, null, null];
+
+  const classTableMissing = isMissingTable(classResult?.error ?? null);
+  const studentTableMissing = isMissingTable(studentResult?.error ?? null);
+  const hasStatsError = Boolean(membershipResult?.error || (classResult?.error && !classTableMissing) || (studentResult?.error && !studentTableMissing) || pendingResult?.error);
+
   return (
     <AppShell viewer={viewer} active="dashboard">
-      <HeroBanner eyebrow={viewer.schoolName} title={<>Selamat datang, {viewer.name}</>} description={`Portal layanan digital civitas ${viewer.schoolName}.`}>
-        <Badge tone="gold" className="px-3 py-1.5 text-[13px]">Peran Anda: {viewer.roles.join(", ") || "Anggota"}</Badge>
-        {viewer.isAdmin && (
-          <ButtonLink href="/users" variant="gold" className="py-2">
-            Buka Manajemen Pengguna <span aria-hidden="true">→</span>
-          </ButtonLink>
-        )}
+      <HeroBanner
+        eyebrow={viewer.schoolName}
+        title={<>Selamat datang, {viewer.name}</>}
+        description="Ringkasan layanan dan aktivitas digital sekolah dalam satu tempat."
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="gold" className="px-3 py-1.5 text-[13px]">Peran Anda: {viewer.roles.join(", ") || "Anggota"}</Badge>
+          {viewer.isAdmin && (
+            <ButtonLink href="/users" variant="gold" className="py-2">
+              Tinjau pendaftaran <span aria-hidden="true">→</span>
+            </ButtonLink>
+          )}
+        </div>
       </HeroBanner>
 
-      <div className="mt-6 grid gap-6 lg:mt-8 lg:grid-cols-3">
+      <section aria-label="Statistik sekolah" className="mt-6 grid grid-cols-2 gap-3 sm:mt-8 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
+        <StatCard label="Anggota aktif" value={formatCount(membershipResult?.count)} hint="Keanggotaan sekolah" icon={<UsersIcon className="h-5 w-5" />} />
+        {viewer.isStaff && (
+          <StatCard label="Siswa aktif" value={formatCount(studentResult?.count)} hint={studentTableMissing ? "Tabel siswa belum disiapkan" : "Data siswa terdaftar"} tone="gold" icon={<GraduationCapIcon className="h-5 w-5" />} />
+        )}
+        <StatCard label="Rombel berjalan" value={formatCount(classResult?.count)} hint={classTableMissing ? "Tabel kelas belum disiapkan" : `Tahun ajaran ${academicYear}`} tone="orange" icon={<BookOpenIcon className="h-5 w-5" />} />
+        {viewer.isAdmin && (
+          <StatCard label="Menunggu persetujuan" value={formatCount(pendingResult?.count)} hint="Permintaan akses baru" tone="gold" icon={<ClockIcon className="h-5 w-5" />} />
+        )}
+      </section>
+
+      {hasStatsError && (
+        <p role="status" className="mt-3 rounded-xl border border-[#e0a516]/30 bg-[#fff9e7] px-4 py-3 text-sm text-[#765600]">
+          Sebagian statistik belum dapat dimuat. Periksa koneksi Supabase dan kebijakan akses tabel terkait.
+        </p>
+      )}
+
+      <div className="mt-6 grid items-start gap-6 lg:mt-8 lg:grid-cols-3">
         <Card title="Akses cepat" description="Modul ditampilkan sesuai hak akses akun Anda." className="lg:col-span-2">
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             {viewer.isStaff && (
               <Link href="/kelas" className="group rounded-2xl border border-[#0b4a28]/10 bg-white p-5 transition hover:-translate-y-0.5 hover:border-[#0b4a28]/25 hover:shadow-[0_16px_30px_-22px_rgba(12,58,32,0.6)]">
                 <IconTile><BookOpenIcon className="h-6 w-6" /></IconTile>
                 <h3 className="mt-4 font-extrabold text-[#123a25]">Kelas & Siswa</h3>
-                <p className="mt-1 text-sm leading-6 text-slate-600">Rombongan belajar, wali kelas, dan daftar siswa per tahun ajaran.</p>
+                <p className="mt-1 text-sm leading-6 text-slate-600">Kelola rombongan belajar, wali kelas, dan data siswa.</p>
                 <span className="mt-3 inline-flex items-center gap-1 text-sm font-bold text-[#f26a0f] transition group-hover:translate-x-1">
                   Buka modul <span aria-hidden="true">→</span>
                 </span>
@@ -67,7 +112,7 @@ export default async function DashboardPage() {
               <Link href="/users" className="group rounded-2xl border border-[#0b4a28]/10 bg-white p-5 transition hover:-translate-y-0.5 hover:border-[#0b4a28]/25 hover:shadow-[0_16px_30px_-22px_rgba(12,58,32,0.6)]">
                 <IconTile><UsersIcon className="h-6 w-6" /></IconTile>
                 <h3 className="mt-4 font-extrabold text-[#123a25]">Manajemen Pengguna</h3>
-                <p className="mt-1 text-sm leading-6 text-slate-600">Lihat keanggotaan dan kelola akses civitas sekolah.</p>
+                <p className="mt-1 text-sm leading-6 text-slate-600">Periksa pendaftaran dan kelola akses civitas sekolah.</p>
                 <span className="mt-3 inline-flex items-center gap-1 text-sm font-bold text-[#f26a0f] transition group-hover:translate-x-1">
                   Buka modul <span aria-hidden="true">→</span>
                 </span>
@@ -76,7 +121,7 @@ export default async function DashboardPage() {
             {upcomingModules.map((module) => (
               <div key={module.title} className="rounded-2xl border border-dashed border-[#0b4a28]/20 bg-[#fbfcf7] p-5">
                 <div className="flex items-start justify-between gap-3">
-                  <IconTile className="bg-[#eef1e8] text-[#5b7a64]">{module.icon}</IconTile>
+                  <IconTile className="bg-[#eff7d2] text-[#5b7a64]">{module.icon}</IconTile>
                   <Badge tone="slate">Segera hadir</Badge>
                 </div>
                 <h3 className="mt-4 font-extrabold text-[#123a25]">{module.title}</h3>
@@ -84,10 +129,13 @@ export default async function DashboardPage() {
               </div>
             ))}
           </div>
+          {!viewer.isStaff && !viewer.isAdmin && (
+            <p className="mt-4 text-xs text-slate-500">Menu pengelolaan data hanya tersedia untuk guru, staf, dan administrator sesuai peran akun.</p>
+          )}
         </Card>
 
         <div className="space-y-6">
-          <Card title="Akun Anda">
+          <Card title="Akun Anda" description="Informasi sesi yang sedang digunakan.">
             <dl className="space-y-3 text-sm">
               <div className="flex justify-between gap-4">
                 <dt className="text-slate-500">Nama</dt>
@@ -108,18 +156,16 @@ export default async function DashboardPage() {
             </dl>
           </Card>
 
-          <Card title="Nilai sekolah" description="Bersama Membangun Bangsa">
-            <ul className="space-y-3">
-              {schoolValues.map((value) => (
-                <li key={value.label} className="flex items-center gap-3">
-                  <span className="grid h-12 w-[60px] shrink-0 place-items-center rounded-xl bg-[#eff7d2]">
-                    <Image src={value.icon} alt="" width={value.width} height={value.height} className="h-8 w-auto" />
-                  </span>
-                  <span aria-hidden="true" className="h-8 w-1 rounded-full bg-[#ffc80c]" />
-                  <span className="font-extrabold text-[#0b4a28]">{value.label}</span>
-                </li>
+          <Card title="Prinsip sekolah" description="Bersama Membangun Bangsa">
+            <div className="space-y-3">
+              {["Berkarakter", "Mandiri", "Peduli Sesama"].map((value, index) => (
+                <div key={value} className="flex items-center gap-3">
+                  <span className="grid h-10 w-10 place-items-center rounded-xl bg-[#eff7d2] text-sm font-extrabold text-[#0b4a28]">{index + 1}</span>
+                  <span aria-hidden="true" className="h-7 w-1 rounded-full bg-[#ffc80c]" />
+                  <span className="font-extrabold text-[#0b4a28]">{value}</span>
+                </div>
               ))}
-            </ul>
+            </div>
           </Card>
         </div>
       </div>
