@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 
-/** Nama peran yang ditampilkan ke pengguna, berdasarkan kode di tabel `roles`. */
+/** Nama peran yang ditampilkan ke pengguna, berdasarkan kode di tabel roles. */
 export const roleLabels: Record<string, string> = {
   school_admin: "Admin Sekolah",
   principal: "Kepala Sekolah",
@@ -16,8 +16,10 @@ export const roleLabels: Record<string, string> = {
   it_admin: "Admin IT",
 };
 
-/** Peran yang termasuk guru/staf sekolah (boleh melihat data siswa). */
-export const STAFF_ROLE_CODES = ["school_admin", "principal", "vice_principal", "teacher", "homeroom_teacher", "counselor", "staff", "it_admin"];
+export const STAFF_ROLE_CODES = [
+  "school_admin", "principal", "vice_principal", "teacher",
+  "homeroom_teacher", "counselor", "staff", "it_admin",
+];
 
 export type Viewer = {
   id: string;
@@ -32,69 +34,55 @@ export type Viewer = {
   hasAccess: boolean;
 };
 
+type ViewerContext = {
+  full_name: string | null;
+  has_access: boolean;
+  school_id: string | null;
+  school_name: string | null;
+  roles: { code: string; name: string | null }[];
+};
+
 /**
- * Data pengguna aktif. Query profil, keanggotaan, sekolah, dan peran
- * dikelompokkan secara paralel untuk menghindari pola N+1 query.
+ * Satu RPC mengambil profil, keanggotaan aktif, sekolah, dan peran.
+ * RLS tetap diterapkan karena RPC menggunakan SECURITY INVOKER.
  */
 export async function getViewer(): Promise<Viewer> {
   const supabase = await createClient();
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
-  if (!user) redirect("/");
 
-  const [{ data: profile }, { data: memberships }] = await Promise.all([
-    supabase.from("profiles").select("full_name").eq("id", user.id).maybeSingle(),
-    supabase
-      .from("school_memberships")
-      .select("id, school_id, status")
-      .eq("user_id", user.id)
-      .eq("status", "active"),
-  ]);
+  if (authError || !user) redirect("/");
 
-  const metaName = typeof user.user_metadata?.full_name === "string" ? user.user_metadata.full_name : "";
-  const name = profile?.full_name || metaName || user.email || "Pengguna";
-  const activeMemberships = memberships ?? [];
-  const membershipIds = activeMemberships.map((membership) => membership.id);
-  const schoolIds = [...new Set(activeMemberships.map((membership) => membership.school_id))];
+  const { data, error } = await supabase.rpc("sister_viewer_context");
 
-  const [{ data: schools }, { data: assignments }] = membershipIds.length
-    ? await Promise.all([
-        supabase.from("schools").select("id, name").in("id", schoolIds),
-        supabase.from("membership_roles").select("membership_id, school_id, role_id").in("membership_id", membershipIds),
-      ])
-    : [{ data: [] }, { data: [] }];
-
-  const roleIds = [...new Set((assignments ?? []).map((assignment) => assignment.role_id))];
-  const { data: roles } = roleIds.length
-    ? await supabase.from("roles").select("id, code, name").in("id", roleIds)
-    : { data: [] };
-
-  const roleById = new Map((roles ?? []).map((role) => [role.id, role]));
-  const roleCodes = new Set<string>();
-  const roleNames = new Set<string>();
-  const schoolById = new Map((schools ?? []).map((school) => [school.id, school.name]));
-
-  for (const assignment of assignments ?? []) {
-    const role = roleById.get(assignment.role_id);
-    if (!role) continue;
-    roleCodes.add(role.code);
-    roleNames.add(roleLabels[role.code] ?? role.name ?? role.code);
+  if (error || !data) {
+    // Gagal tertutup: jangan memberikan hak akses jika konteks dari database
+    // tidak dapat diverifikasi. Ini juga mencegah role lama/parsial digunakan.
+    throw new Error("Gagal memuat konteks akun SISTer. Silakan muat ulang halaman.");
   }
 
-  const lastMembership = activeMemberships.at(-1);
-  const schoolId = lastMembership?.school_id ?? null;
+  const context = data as unknown as ViewerContext;
+  const roleCodes = [...new Set((context.roles ?? []).map((role) => role.code))];
+  const roleNames = [...new Set((context.roles ?? []).map(
+    (role) => roleLabels[role.code] ?? role.name ?? role.code
+  ))];
+
+  const metaName = typeof user.user_metadata?.full_name === "string"
+    ? user.user_metadata.full_name
+    : "";
 
   return {
     id: user.id,
     email: user.email ?? "",
-    name,
-    roles: [...roleNames],
-    roleCodes: [...roleCodes],
-    isAdmin: roleCodes.has("school_admin"),
-    isStaff: STAFF_ROLE_CODES.some((code) => roleCodes.has(code)),
-    schoolId,
-    schoolName: (schoolId && schoolById.get(schoolId)) || "SMA Islam Cikal Harapan 1",
-    hasAccess: activeMemberships.length > 0,
+    name: context.full_name || metaName || user.email || "Pengguna",
+    roles: roleNames,
+    roleCodes,
+    isAdmin: roleCodes.includes("school_admin"),
+    isStaff: STAFF_ROLE_CODES.some((code) => roleCodes.includes(code)),
+    schoolId: context.school_id,
+    schoolName: context.school_name || "SMA Islam Cikal Harapan 1",
+    hasAccess: Boolean(context.has_access),
   };
 }
