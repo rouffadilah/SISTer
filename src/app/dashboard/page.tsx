@@ -50,7 +50,9 @@ export default async function DashboardPage() {
   // Jalankan agregasi secara paralel; hanya metadata count yang diambil, bukan seluruh baris.
   const [membershipResult, classResult, studentResult, pendingResult] = viewer.schoolId
     ? await Promise.all([
-        supabase.from("school_memberships").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "active"),
+        viewer.isAdmin
+          ? supabase.from("school_memberships").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "active")
+          : Promise.resolve(null),
         supabase.from("classes").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("academic_year", academicYear),
         studentCountQuery,
         pendingCountQuery,
@@ -79,7 +81,7 @@ export default async function DashboardPage() {
       </HeroBanner>
 
       <section aria-label="Statistik sekolah" className="mt-6 grid grid-cols-2 gap-3 sm:mt-8 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
-        <StatCard label="Anggota aktif" value={formatCount(membershipResult?.count)} hint="Keanggotaan sekolah" icon={<UsersIcon className="h-5 w-5" />} />
+        <StatCard label={viewer.isAdmin ? "Anggota aktif" : "Keanggotaan"} value={viewer.isAdmin ? formatCount(membershipResult?.count) : "Aktif"} hint={viewer.isAdmin ? "Keanggotaan sekolah" : "Status akun Anda"} icon={<UsersIcon className="h-5 w-5" />} />
         {viewer.isStaff && (
           <StatCard label="Siswa aktif" value={formatCount(studentResult?.count)} hint={studentTableMissing ? "Tabel siswa belum disiapkan" : "Data siswa terdaftar"} tone="gold" icon={<GraduationCapIcon className="h-5 w-5" />} />
         )}
