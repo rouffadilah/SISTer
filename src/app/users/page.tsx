@@ -4,6 +4,7 @@ import AppShell from "@/components/sister/AppShell";
 import { Badge, Card, EmptyState, PageHeader, StatCard, membershipStatus } from "@/components/sister/ui";
 import { ClockIcon, ShieldCheckIcon, UsersIcon } from "@/components/auth/icons";
 import ApproveMembershipButton from "@/app/users/ApproveMembershipButton";
+import { createClient } from "@/lib/supabase/server";
 import { getViewer, roleLabels } from "@/lib/sister/viewer";
 
 const PAGE_SIZE = 50;
@@ -15,7 +16,6 @@ type MembershipRow = {
   requested_role: string | null;
   created_at: string;
 };
-type ProfileRow = { id: string; full_name: string | null; email: string | null };
 
 type UsersPageProps = {
   searchParams: Promise<{ page?: string }>;
@@ -29,7 +29,6 @@ export default async function UsersPage({ searchParams }: UsersPageProps) {
   const requestedPage = Number(params.page ?? "1");
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const from = (page - 1) * PAGE_SIZE;
-  const to = from + PAGE_SIZE - 1;
 
   const supabase = await createClient();
 
