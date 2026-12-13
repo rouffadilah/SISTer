@@ -40,28 +40,53 @@ export default async function DashboardPage() {
 
   const supabase = await createClient();
   const academicYear = currentAcademicYear();
-  const studentCountQuery = viewer.isStaff && viewer.schoolId
-    ? supabase.from("students").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "active")
-    : Promise.resolve(null);
-  const pendingCountQuery = viewer.isAdmin && viewer.schoolId
-    ? supabase.from("school_memberships").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "pending")
-    : Promise.resolve(null);
 
-  // Jalankan agregasi secara paralel; hanya metadata count yang diambil, bukan seluruh baris.
-  const [membershipResult, classResult, studentResult, pendingResult] = viewer.schoolId
-    ? await Promise.all([
-        viewer.isAdmin
-          ? supabase.from("school_memberships").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "active")
-          : Promise.resolve(null),
-        supabase.from("classes").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("academic_year", academicYear),
-        studentCountQuery,
-        pendingCountQuery,
-      ])
-    : [null, null, null, null];
+  // Satu round-trip database untuk seluruh statistik dashboard.
+  // Jika RPC belum dipasang, gunakan fallback query paralel agar halaman tetap kompatibel.
+  const { data: dashboardStats, error: statsRpcError } = viewer.schoolId
+    ? await supabase.rpc("sister_dashboard_stats", {
+        p_school_id: viewer.schoolId,
+        p_academic_year: academicYear,
+        p_include_admin: viewer.isAdmin,
+        p_include_staff: viewer.isStaff,
+      })
+    : { data: null, error: null };
 
-  const classTableMissing = isMissingTable(classResult?.error ?? null);
-  const studentTableMissing = isMissingTable(studentResult?.error ?? null);
-  const hasStatsError = Boolean(membershipResult?.error || (classResult?.error && !classTableMissing) || (studentResult?.error && !studentTableMissing) || pendingResult?.error);
+  let stats: {
+    membership_count: number | null;
+    class_count: number | null;
+    student_count: number | null;
+    pending_count: number | null;
+  } | null = dashboardStats?.[0] ?? null;
+  let classTableMissing = false;
+  let studentTableMissing = false;
+  let hasStatsError = false;
+
+  if (statsRpcError || !stats) {
+    const studentQuery = viewer.isStaff && viewer.schoolId
+      ? supabase.from("students").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "active")
+      : Promise.resolve(null);
+    const pendingQuery = viewer.isAdmin && viewer.schoolId
+      ? supabase.from("school_memberships").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "pending")
+      : Promise.resolve(null);
+    const [membershipResult, classResult, studentResult, pendingResult] = viewer.schoolId
+      ? await Promise.all([
+          viewer.isAdmin ? supabase.from("school_memberships").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("status", "active") : Promise.resolve(null),
+          supabase.from("classes").select("id", { count: "exact", head: true }).eq("school_id", viewer.schoolId).eq("academic_year", academicYear),
+          studentQuery,
+          pendingQuery,
+        ])
+      : [null, null, null, null];
+    stats = {
+      membership_count: membershipResult?.count ?? null,
+      class_count: classResult?.count ?? null,
+      student_count: studentResult?.count ?? null,
+      pending_count: pendingResult?.count ?? null,
+    };
+    classTableMissing = isMissingTable(classResult?.error ?? null);
+    studentTableMissing = isMissingTable(studentResult?.error ?? null);
+    hasStatsError = Boolean(membershipResult?.error || (classResult?.error && !classTableMissing) || (studentResult?.error && !studentTableMissing) || pendingResult?.error);
+  }
 
   return (
     <AppShell viewer={viewer} active="dashboard">
@@ -81,13 +106,13 @@ export default async function DashboardPage() {
       </HeroBanner>
 
       <section aria-label="Statistik sekolah" className="mt-6 grid grid-cols-2 gap-3 sm:mt-8 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
-        <StatCard label={viewer.isAdmin ? "Anggota aktif" : "Keanggotaan"} value={viewer.isAdmin ? formatCount(membershipResult?.count) : "Aktif"} hint={viewer.isAdmin ? "Keanggotaan sekolah" : "Status akun Anda"} icon={<UsersIcon className="h-5 w-5" />} />
+        <StatCard label={viewer.isAdmin ? "Anggota aktif" : "Keanggotaan"} value={viewer.isAdmin ? formatCount(stats.membership_count) : "Aktif"} hint={viewer.isAdmin ? "Keanggotaan sekolah" : "Status akun Anda"} icon={<UsersIcon className="h-5 w-5" />} />
         {viewer.isStaff && (
-          <StatCard label="Siswa aktif" value={formatCount(studentResult?.count)} hint={studentTableMissing ? "Tabel siswa belum disiapkan" : "Data siswa terdaftar"} tone="gold" icon={<GraduationCapIcon className="h-5 w-5" />} />
+          <StatCard label="Siswa aktif" value={formatCount(stats.student_count)} hint={studentTableMissing ? "Tabel siswa belum disiapkan" : "Data siswa terdaftar"} tone="gold" icon={<GraduationCapIcon className="h-5 w-5" />} />
         )}
-        <StatCard label="Rombel berjalan" value={formatCount(classResult?.count)} hint={classTableMissing ? "Tabel kelas belum disiapkan" : `Tahun ajaran ${academicYear}`} tone="orange" icon={<BookOpenIcon className="h-5 w-5" />} />
+        <StatCard label="Rombel berjalan" value={formatCount(stats.class_count)} hint={classTableMissing ? "Tabel kelas belum disiapkan" : `Tahun ajaran ${academicYear}`} tone="orange" icon={<BookOpenIcon className="h-5 w-5" />} />
         {viewer.isAdmin && (
-          <StatCard label="Menunggu persetujuan" value={formatCount(pendingResult?.count)} hint="Permintaan akses baru" tone="gold" icon={<ClockIcon className="h-5 w-5" />} />
+          <StatCard label="Menunggu persetujuan" value={formatCount(stats.pending_count)} hint="Permintaan akses baru" tone="gold" icon={<ClockIcon className="h-5 w-5" />} />
         )}
       </section>
 
