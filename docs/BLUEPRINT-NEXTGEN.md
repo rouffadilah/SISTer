@@ -1,4 +1,4 @@
-# SISTer NextGen — Blueprint Teknis
+# SISTer — Blueprint Teknis
 
 Status: rancangan fondasi, belum diterapkan ke database produksi.
 Branch kerja: `nextgen/rebuild-foundation`
@@ -6,7 +6,7 @@ Baseline produksi yang dilindungi: `main`
 
 ## 1. Tujuan produk
 
-SISTer NextGen adalah platform manajemen sekolah multi-tenant. Satu aplikasi melayani banyak sekolah, tetapi setiap sekolah hanya dapat mengakses data miliknya sendiri. Platform harus dapat dikonfigurasi per sekolah tanpa membuat salinan aplikasi untuk setiap pelanggan.
+SISTer adalah platform manajemen sekolah multi-tenant. Satu aplikasi melayani banyak sekolah, tetapi setiap sekolah hanya dapat mengakses data miliknya sendiri. Platform harus dapat dikonfigurasi per sekolah tanpa membuat salinan aplikasi untuk setiap pelanggan.
 
 Prinsip:
 - Tenant isolation ditegakkan di PostgreSQL melalui Row Level Security (RLS), bukan hanya filter di UI.
